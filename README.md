@@ -25,6 +25,10 @@ A small internal web application for tracking **TOIL (Time Off In Lieu)**: hours
 
 ## 2. Features
 
+**Interface**
+- A dark, modern interface with a sidebar for navigation, a balance dashboard on *My TOIL* (available balance, quick time-off booking with a live day/hour summary, next public holiday, remaining-hours chart, recent activity), and a redesigned sign-in screen that shows your custom name and logo. It adapts to tablets and phones, and printed reports use a light layout.
+- The theme is defined by a handful of colour variables at the top of `public/index.html`, so a light theme or brand colours can be added without restructuring the pages.
+
 **Tracking time**
 - Each person adds **earned** (banked) and **taken** (time off) entries with a date, hours and reason.
 - A reason is required for earned time and optional for time off.
@@ -52,6 +56,13 @@ A small internal web application for tracking **TOIL (Time Off In Lieu)**: hours
 - Managers choose a whole team or an individual; teammates see their own report.
 - **Yearly report** (own tab): pick a calendar year and a person or team. It shows the opening balance on 1 January (carried over from earlier years), hours earned and taken, booked future time off, the closing balance on 31 December, month-by-month charts and table, a per-person table for teams, and every entry with its reason. Download it as **CSV** (spreadsheet-safe: text cells that start with `=`, `+`, `-` or `@` are neutralised) or use **Print / save as PDF**, which hides the navigation and uses a print layout.
 
+**Holidays, team notices and Outlook out-of-office**
+- Each person has a **country**, set by an admin on the user form (207 countries). Public and bank holidays come from a **bundled offline library** (`date-holidays`), so the server needs no internet access for holiday data. Holidays are nationwide only; regional or state holidays are not included.
+- **Holidays tab:** *My public holidays* for the chosen year (with a status column showing what has been sent) and a *Team holiday calendar* showing, for the next 30 to 365 days, which teammates are off and in which country. People with no country set are listed so gaps are visible.
+- **Notify my team:** on an upcoming holiday the person can email their team(s) (everyone who is a member or manager of those teams). The message is sent **from the person's own mailbox** through Microsoft Graph, with the team in BCC, and appears in their Sent Items. Sending again asks for confirmation, and there is a limit of 5 team emails per person per 24 hours.
+- **Automatic out-of-office:** optionally set the person's **Outlook automatic reply** for the holiday (scheduled in their mailbox time zone, with a chosen last day out of up to 30 days, an editable message and a choice of audience). An existing automatic reply is never overwritten without asking first.
+- Requires Microsoft 365 (an Exchange Online mailbox) and sign-in with Microsoft. See section 6 for the extra Entra permissions. Without them the calendar still works and only the Outlook buttons are affected.
+
 **Admin settings**
 - **Branding:** admins set the application name and upload a logo (PNG, JPEG or WebP, up to 512 KB) from the Admin tab. They appear on the login screen, in the header and in the browser tab. SVG logos are refused because they can carry script and the login page is public. The logo is stored in the database, so it is included in backups.
 - **Allow negative balances** (default on). When off, any change that would push someone's balance below zero is blocked, including time off, edits and deletion of earned time already used. People already below zero can still recover by adding earned time or removing time off.
@@ -69,11 +80,11 @@ A small internal web application for tracking **TOIL (Time Off In Lieu)**: hours
 |---|---|
 | Runtime | Node.js 24 (LTS) in the `node:24-bookworm-slim` image, Express 4 |
 | Storage | One SQLite file (`/data/toil.db`) on a Docker volume. Login sessions are stored in the same file |
-| Frontend | Single static HTML/JS page served by the app; no build step, no CDN or external assets |
+| Frontend | Single static HTML/JS page served by the app; no build step, no CDN or external requests. The fonts (Inter and Space Grotesk) are bundled and self-hosted |
 | Container | Runs as non-root user `node`, listens on port 3000 inside the container, health check on `/healthz` |
 | Scale | Designed for **one instance** (SQLite). Suitable for hundreds of users; not for multi-replica deployment |
 | Host | Linux with Docker Engine 20.10+ and Docker Compose v2 (`docker compose`). About 150 MB RAM and ~200 MB disk for the image |
-| Network (runtime) | Inbound HTTPS from users. Outbound HTTPS from the container to `login.microsoftonline.com` if Entra sign-in is enabled |
+| Network (runtime) | Inbound HTTPS from users. Outbound HTTPS from the container to `login.microsoftonline.com` (Entra sign-in) and, for the Outlook holiday features, `graph.microsoft.com` |
 | Network (build) | Docker Hub and the npm registry, if building the image on the target host |
 
 ---
@@ -189,6 +200,7 @@ All configuration is by environment variables (`.env` file, `--env-file`, or Por
 | `TOIL_HOST` | Compose/Caddy | none | Hostname or IP for the Caddy site address (used only by `docker-compose.https.yml`) |
 | `PORT` | No | `3000` | Port inside the container |
 | `DB_PATH` | No | `/data/toil.db` | SQLite file location (keep on the volume) |
+| `GRAPH_BASE` | No | `https://graph.microsoft.com/v1.0` | Microsoft Graph address. **For automated testing only; leave unset in production** |
 
 ---
 
@@ -198,7 +210,9 @@ All configuration is by environment variables (`.env` file, `--env-file`, or Por
 2. Add a **Web** redirect URI: `<BASE_URL>/auth/callback` (for example `https://toil.example.com/auth/callback`). Entra only allows plain http for localhost.
 3. **Certificates & secrets → New client secret.** Copy the **Value** immediately into `CLIENT_SECRET`. Diarise the expiry; when it expires, sign-in stops until the secret is replaced.
 4. Copy **Application (client) ID** and **Directory (tenant) ID** into `CLIENT_ID` and `TENANT_ID`.
-5. The app requests only the `openid`, `profile` and `email` scopes (no extra API permissions or admin consent needed).
+5. Sign-in itself requests only the `openid`, `profile` and `email` scopes. The **Holidays** features that use Outlook additionally need two **delegated** Microsoft Graph permissions: **Mail.Send** and **MailboxSettings.ReadWrite** (*API permissions → Add a permission → Microsoft Graph → Delegated permissions*). They are requested **per user, and only when that person presses "Connect Outlook"**, using the same redirect URI as sign-in (nothing extra to register). Depending on your tenant's consent settings, people can approve this themselves, or an admin must click **Grant admin consent** for the organisation. If you do not want these features, simply do not add the permissions. The app only ever sends mail as the signed-in person, and only when they press Send.
+   - The Outlook access token is held **in server memory only** (never in the database and never sent to the browser). It lasts about an hour and is discarded at logout or restart, after which the person presses Connect Outlook again.
+   - Emails go to the addresses stored in this app, which are the sign-in emails. If your organisation's sign-in name differs from the primary mailbox address, make sure the address stored here is a valid mailbox address.
 6. **MFA:** the application does not prompt for MFA itself. Create a **Conditional Access policy** targeting this application with *Require multifactor authentication*. All Entra sign-ins then follow your tenant policy.
 7. Optional: on the matching **Enterprise application**, enable *Assignment required* to restrict who can authenticate at all.
 8. Users are matched by **email / user principal name** on their first sign-in. An admin must add each person in TOIL Tracker using the same address they sign in to Microsoft with. At that first sign-in the person's immutable Microsoft **object ID** is stored against their account, and from then on the account is recognised by that ID, so a re-used or renamed email/UPN cannot take over someone's TOIL account. If someone's Microsoft account is recreated, an admin uses **Unlink Microsoft** on the Users list so the new account can link.
@@ -213,7 +227,7 @@ All configuration is by environment variables (`.env` file, `--env-file`, or Por
 1. Set `ADMIN_EMAILS` (and `ADMIN_PASSWORD` if using local login) and start the application.
 2. Sign in as the admin. Remove `ADMIN_PASSWORD` from the environment and recreate the container.
 3. **Admin → Teams:** create the teams.
-4. **Admin → Add user:** enter email, full name, role, and tick the team(s). For local login, set an initial password and tell the user to change it (Change password in the header).
+4. **Admin → Add user:** enter email, full name, role, **country**, and tick the team(s). The country drives the person's public-holiday calendar; leave it unset if unknown. For local login, set an initial password and tell the user to change it (Change password in the header).
    - *Teammate* belongs to the ticked teams; *Team lead* and *Director* manage them; *Admin* sees everything and needs no team.
    - Each person has one role, applied to all their selected teams.
 5. **Edit** on the Users list changes name, role and teams. **Unlink Microsoft** (shown for people who have signed in with Entra) clears the stored Microsoft account link. **Remove** deactivates the account immediately (existing sessions stop working) but **keeps all history**. Re-adding the same email restores it.
@@ -271,6 +285,7 @@ sudo docker start toil-tracker
 - Session cookie is `HttpOnly`, `SameSite=Lax`, `Secure` over https, 8-hour lifetime, regenerated at login. Removing a user ends their access immediately.
 - Response headers: HSTS (when https), `Content-Security-Policy` (same-origin only for connections, forms, frames and objects; `X-Frame-Options: DENY`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, cross-origin isolation headers, `Cache-Control: no-store` on API and auth responses, and no `X-Powered-By`.
 - Entra sign-in uses `state` and PKCE and binds each person to their Microsoft object ID.
+- Outlook holiday features: the Microsoft Graph token is per user, held in memory only, never returned to the browser, and dropped at logout, expiry or when Microsoft rejects it. The holiday and its name always come from the server's own data, recipients are worked out on the server from the person's actual teams, message text is HTML-escaped, and abuse is limited (confirmation to resend, 5 team emails per person per 24 hours, 400 recipients per message).
 - Container runs as non-root. `.env` is excluded from the image.
 - Node 24 LTS base image (Node 20 reached end-of-life in April 2026).
 
@@ -295,6 +310,10 @@ See [Known limitations](#11-known-limitations) for security items still open in 
 | "Server busy. Please try again shortly." (HTTP 503) | Many password checks arrived at once and the queue was full. It clears by itself; repeated occurrences suggest a login flood, so check the source in the proxy logs |
 | "linked to a different Microsoft account" | The person's Microsoft account was recreated. An admin clicks **Unlink Microsoft** on their row, then the person signs in again |
 | "Sign-in session expired or invalid" | The Microsoft sign-in took longer than 10 minutes, was opened in another browser, or was replayed. Start again from the login page |
+| Connect Outlook says approval is needed | The tenant does not allow users to consent. An admin grants consent for **Mail.Send** and **MailboxSettings.ReadWrite** on the app registration |
+| "That Microsoft account does not match your account in this app" | The person signed in to Microsoft with a different account than the one stored for them. Use the account whose email matches, or ask an admin to correct it |
+| "Could not reach Microsoft 365 from the server" | The container cannot reach `graph.microsoft.com` over HTTPS. Check firewall and proxy rules |
+| "Access is denied" when sending or setting the auto-reply | The person has no Exchange Online mailbox, or consent was withdrawn. They press **Reconnect Outlook** |
 | Too many attempts message | Lockout window (15 minutes) reached; wait, or restart the container to clear it |
 | Changes to the Dockerfile or code not visible | Image rebuilt but container not recreated. Remove and recreate the container |
 | Port already in use | Another service holds 80/443/3000. Check `sudo ss -tlnp` and change `HOST_PORT`/ports |
@@ -308,7 +327,10 @@ See [Known limitations](#11-known-limitations) for security items still open in 
 
 **Functional**
 - Single instance only (SQLite). No high-availability or multi-replica deployment.
-- No email, Teams or Outlook notifications or calendar integration yet.
+- Notifications are Outlook email and automatic replies only. There are no Teams notifications and no Outlook calendar entries yet.
+- Public holidays are nationwide, by country. Regional or state holidays, company-specific days and half-days are not included, and only an admin can change a person's country.
+- Holiday data comes from a community-maintained library and should be spot-checked for the countries you rely on; update the `date-holidays` package periodically by rebuilding the image.
+- The Outlook features work only for people who sign in with Microsoft and have an Exchange Online mailbox. The connection lasts about an hour, and a server restart ends it for everyone.
 - No approval workflow, public-holiday calendar, CSV/Excel export or expiry of banked hours.
 - Users are provisioned manually; there is no automatic provisioning or Entra group-to-role mapping.
 - One role per person across all their teams.
@@ -350,7 +372,7 @@ SQLite tables (created and migrated automatically at startup):
 
 | Table | Purpose |
 |---|---|
-| `users` | Email, name, role (`member` or `admin`), password hash (local login only), linked Microsoft object ID, active flag |
+| `users` | Email, name, role (`member` or `admin`), country (ISO code), password hash (local login only), linked Microsoft object ID, active flag |
 | `teams` | Team names |
 | `team_members` | Which users are teammates of which teams |
 | `team_managers` | Which users manage which teams, with title (`lead` or `director`) |
@@ -358,6 +380,7 @@ SQLite tables (created and migrated automatically at startup):
 | `audit` | Immutable history of entry changes: actor, owner, action, before/after JSON, note, UTC timestamp |
 | `admin_log` | History of administrative actions: actor, action, details (JSON, no secrets), UTC timestamp |
 | `branding` | The uploaded logo image (single row) |
+| `holiday_notices` | Record of team emails and auto-replies sent from the Holidays tab (who, which holiday, when, number of recipients). No message text is stored |
 | `settings` | Admin settings (for example `allow_negative`) |
 | `sessions` | Login sessions (cookie-based, 8-hour expiry) |
 
@@ -370,9 +393,18 @@ Dates are stored as plain `YYYY-MM-DD`; audit timestamps are UTC. The browser's 
 | File | Purpose |
 |---|---|
 | `server.js`, `public/index.html` | The application (backend and single-page frontend) |
+| `public/fonts/` | Self-hosted Inter and Space Grotesk fonts, with their licence text |
 | `package.json`, `package-lock.json` | Dependencies (pinned) |
 | `Dockerfile`, `.dockerignore` | Container image |
 | `docker-compose.https.yml`, `Caddyfile` | Production stack: app plus HTTPS proxy |
 | `docker-compose.yml` | App only, plain http (testing) |
 | `portainer-stack.yml` | Stack definition for Portainer |
 | `.env.example` | Template for the settings file |
+
+---
+
+## 15. Third-party notices
+
+Public-holiday data and rules are provided by the open-source [`date-holidays`](https://github.com/commenthol/date-holidays) library. Its code is ISC-licensed and its holiday data is licensed **CC BY-SA 4.0**. The library is installed as a normal dependency and is not modified.
+
+The interface fonts, [Inter](https://github.com/rsms/inter) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk), are licensed under the SIL Open Font License 1.1. The licence text is in `public/fonts/LICENSES.txt`.
