@@ -1,0 +1,4 @@
+# Hadolint settings. Each ignore is deliberate:
+ignored:
+  - DL3066   # USER node is the image's built-in non-root user; a numeric uid is not needed
+  - DL3025   # flagged on the HEALTHCHECK command, which is intentionally a single shell-free node one-liner

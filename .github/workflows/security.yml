@@ -1,0 +1,111 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'   # weekly, Monday, so new advisories are caught even without commits
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - run: npm ci --omit=dev --ignore-scripts --no-fund
+      - name: npm audit (production dependencies, fail on moderate or higher)
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: OSV-Scanner (second advisory database)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src ghcr.io/google/osv-scanner:latest scan source -L package-lock.json
+
+  secrets:
+    name: Secret scan (Gitleaks, full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact --verbose
+
+  semgrep:
+    name: Static analysis (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep
+        # The excluded rules were each reviewed by hand and are false positives for this code base:
+        #  - html-in-template-string, insecure-innerhtml, insecure-document-method: every user-controlled value in
+        #    public/app.js goes through esc(); this was confirmed by injecting script payloads into every text field.
+        #  - tainted-sql-string, raw-html-format: SQL uses ? placeholders and email HTML is built with escHtml().
+        #  - prototype-pollution-assignment: the key is the entry type, restricted to earned/taken by a CHECK constraint.
+        #  - cookie and csurf notes: secure cookies depend on https, and cross-site requests are refused by an
+        #    Origin / Sec-Fetch-Site check.
+        #  - alert/confirm/prompt, missing-template-string-indicator: style notes, not security issues.
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:latest semgrep scan \
+            --config p/javascript --config p/nodejs --config p/expressjs --config p/owasp-top-ten \
+            --config p/secrets --config p/dockerfile --error --metrics=off \
+            --exclude-rule javascript.lang.security.html-in-template-string \
+            --exclude-rule javascript.browser.security.insecure-innerhtml \
+            --exclude-rule javascript.browser.security.insecure-document-method \
+            --exclude-rule javascript.express.security.injection.tainted-sql-string \
+            --exclude-rule javascript.express.security.injection.raw-html-format \
+            --exclude-rule javascript.lang.security.audit.prototype-pollution.prototype-pollution-assignment \
+            --exclude-rule javascript.express.security.audit.express-check-csurf-middleware-usage \
+            --exclude-rule javascript.express.security.audit.express-cookie-session-no-domain \
+            --exclude-rule javascript.express.security.audit.express-cookie-session-no-expires \
+            --exclude-rule javascript.express.security.audit.express-cookie-session-no-secure \
+            --exclude-rule javascript.lang.best-practice.javascript-alert \
+            --exclude-rule javascript.lang.best-practice.javascript-confirm \
+            --exclude-rule javascript.lang.best-practice.javascript-prompt \
+            --exclude-rule javascript.lang.correctness.missing-template-string-indicator \
+            --exclude-rule dockerfile.best-practice.prefer-json-notation \
+            --exclude node_modules --exclude docs .
+
+  container:
+    name: Container (Hadolint and Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hadolint
+        run: docker run --rm -i -v "$PWD/.hadolint.yaml:/.hadolint.yaml" hadolint/hadolint < Dockerfile
+      - name: Build image
+        run: docker build -t toil-tracker:ci .
+      - name: Trivy (fail on fixable HIGH or CRITICAL vulnerabilities)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 toil-tracker:ci
+      - name: Trivy (Dockerfile and compose misconfigurations)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:latest config --severity HIGH,CRITICAL --exit-code 1 /src
+
+  zap:
+    name: Running app (OWASP ZAP baseline, weekly or manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t toil-tracker:ci .
+      - name: Start the app with throwaway settings
+        run: |
+          docker run -d --name toil --network host \
+            -e PORT=3000 -e BASE_URL=http://localhost:3000 -e AUTH_LOCAL=true -e AUTH_AZURE=false \
+            -e ADMIN_EMAILS=ci@example.test -e ADMIN_PASSWORD="$(openssl rand -hex 16)" \
+            -e SESSION_SECRET="$(openssl rand -hex 32)" toil-tracker:ci
+          for i in $(seq 1 30); do curl -fs http://localhost:3000/healthz && break; sleep 1; done
+      - name: ZAP baseline scan (passive, reports warnings without failing the job)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:3000 -r zap-report.html -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: zap-report, path: zap/zap-report.html }

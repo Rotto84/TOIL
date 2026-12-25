@@ -1,4 +1,5 @@
-FROM node:24-bookworm-slim
+# Pin to an exact digest with ./scripts/pin-base-image.sh (Dependabot then keeps the digest current)
+FROM node:26-slim
 ENV NODE_ENV=production PORT=3000 DB_PATH=/data/toil.db NPM_CONFIG_UPDATE_NOTIFIER=false
 WORKDIR /app
 

@@ -1,0 +1,14 @@
+# Secrets and local data: never commit these
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Dependencies and tooling
+node_modules/
+npm-debug.log*
+.DS_Store
+*.log

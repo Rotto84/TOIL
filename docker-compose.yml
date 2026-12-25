@@ -8,5 +8,15 @@ services:
     volumes:
       - toil-data:/data
     restart: unless-stopped
+    # Hardening: the app only writes to /data (and /tmp), listens on an unprivileged port and needs no capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
 volumes:
   toil-data:

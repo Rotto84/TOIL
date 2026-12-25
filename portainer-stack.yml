@@ -3,6 +3,15 @@ services:
     image: ${TOIL_IMAGE:-toil-tracker:latest}
     container_name: toil-tracker
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
     ports:
       - "${HOST_PORT:-3000}:3000"
     environment:
@@ -15,6 +24,15 @@ services:
       TENANT_ID: ${TENANT_ID:-}
       CLIENT_ID: ${CLIENT_ID:-}
       CLIENT_SECRET: ${CLIENT_SECRET:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      # Optional SMTP email (leave SMTP_HOST empty to turn it off)
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURE: ${SMTP_SECURE:-starttls}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-}
     volumes:
       - toil-data:/data
 
