@@ -16,7 +16,7 @@ jobs:
     name: Dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with: { node-version: 26 }
       - run: npm ci --omit=dev --ignore-scripts --no-fund
@@ -30,7 +30,7 @@ jobs:
     name: Secret scan (Gitleaks, full history)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact --verbose
@@ -39,7 +39,7 @@ jobs:
     name: Static analysis (Semgrep)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Semgrep
         # The excluded rules were each reviewed by hand and are false positives for this code base:
         #  - html-in-template-string, insecure-innerhtml, insecure-document-method: every user-controlled value in
@@ -74,7 +74,7 @@ jobs:
     name: Container (Hadolint and Trivy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Hadolint
         run: docker run --rm -i -v "$PWD/.hadolint.yaml:/.hadolint.yaml" hadolint/hadolint < Dockerfile
       - name: Build image
@@ -92,7 +92,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t toil-tracker:ci .
       - name: Start the app with throwaway settings
         run: |
